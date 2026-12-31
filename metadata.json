@@ -1,0 +1,6 @@
+{
+  "name": "StudyMate AI",
+  "description": "Learn Smarter. Revise Faster. Achieve More. Full-stack AI learning platform with dedicated Student and Admin portals, Firebase Authentication, Cloud Firestore persistence, and Gemini AI study tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

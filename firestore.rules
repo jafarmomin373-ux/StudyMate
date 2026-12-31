@@ -1,0 +1,363 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUrlOrEmpty(data, key, maxLen) {
+      return !(key in data)
+        || data[key] == ''
+        || (data[key] is string && data[key].size() <= maxLen && data[key].matches('^https://.*'));
+    }
+
+    function isBootstrappedAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'jafarmomin373@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdminEmail()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------
+    function isValidUserPayload(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'college', 'course', 'semester', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'college', 'course', 'semester', 'role', 'accountStatus', 'bio', 'dailyGoalMinutes', 'createdAt', 'updatedAt', 'lastLoginAt'])
+        && data.uid == uid
+        && isValidId(data.uid)
+        && isNonEmptyString(data.fullName, 120)
+        && isNonEmptyString(data.email, 254)
+        && data.college is string && data.college.size() <= 160
+        && data.course is string && data.course.size() <= 120
+        && data.semester is string && data.semester.size() <= 40
+        && data.role in ['user', 'admin']
+        && data.accountStatus in ['active', 'disabled']
+        && isOptionalString(data, 'bio', 500)
+        && (!('dailyGoalMinutes' in data) || (data.dailyGoalMinutes is number && data.dailyGoalMinutes >= 10 && data.dailyGoalMinutes <= 720))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp);
+    }
+
+    function isValidQuizPayload(data, quizId) {
+      return data.keys().hasAll(['quizId', 'userId', 'topic', 'subject', 'difficulty', 'questions', 'score', 'totalQuestions', 'percentage', 'createdAt'])
+        && data.keys().hasOnly(['quizId', 'userId', 'topic', 'subject', 'difficulty', 'questions', 'score', 'totalQuestions', 'percentage', 'createdAt'])
+        && data.quizId == quizId
+        && isValidId(data.quizId)
+        && isValidId(data.userId)
+        && isNonEmptyString(data.topic, 160)
+        && isNonEmptyString(data.subject, 100)
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 25
+        && data.questions[0] is map
+        && data.score is number && data.score >= 0 && data.score <= 25
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 25
+        && data.score <= data.totalQuestions
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSummaryPayload(data, summaryId) {
+      return data.keys().hasAll(['summaryId', 'userId', 'title', 'mode', 'originalText', 'generatedSummary', 'createdAt'])
+        && data.keys().hasOnly(['summaryId', 'userId', 'title', 'mode', 'originalText', 'generatedSummary', 'createdAt'])
+        && data.summaryId == summaryId
+        && isValidId(data.summaryId)
+        && isValidId(data.userId)
+        && isNonEmptyString(data.title, 160)
+        && data.mode in ['short', 'detailed', 'keypoints', 'exam']
+        && isNonEmptyString(data.originalText, 40000)
+        && isNonEmptyString(data.generatedSummary, 30000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFlashcardPayload(data, flashcardId) {
+      return data.keys().hasAll(['flashcardId', 'userId', 'topic', 'subject', 'cards', 'learnedCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['flashcardId', 'userId', 'topic', 'subject', 'cards', 'learnedCount', 'createdAt', 'updatedAt'])
+        && data.flashcardId == flashcardId
+        && isValidId(data.flashcardId)
+        && isValidId(data.userId)
+        && isNonEmptyString(data.topic, 160)
+        && data.subject is string && data.subject.size() <= 100
+        && data.cards is list && data.cards.size() >= 1 && data.cards.size() <= 40
+        && data.cards[0] is map
+        && data.learnedCount is number && data.learnedCount >= 0 && data.learnedCount <= data.cards.size()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyTaskPayload(data, taskId) {
+      return data.keys().hasAll(['taskId', 'userId', 'title', 'subject', 'dueDate', 'priority', 'durationMinutes', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['taskId', 'userId', 'title', 'subject', 'notes', 'dueDate', 'priority', 'durationMinutes', 'completed', 'createdAt', 'updatedAt'])
+        && data.taskId == taskId
+        && isValidId(data.taskId)
+        && isValidId(data.userId)
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.subject, 100)
+        && isOptionalString(data, 'notes', 500)
+        && data.dueDate is string && data.dueDate.size() <= 32 && data.dueDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.priority in ['low', 'medium', 'high']
+        && data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 480
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessagePayload(data, messageId) {
+      return data.keys().hasAll(['messageId', 'userId', 'sessionId', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'userId', 'sessionId', 'role', 'content', 'createdAt'])
+        && data.messageId == messageId
+        && isValidId(data.messageId)
+        && isValidId(data.userId)
+        && isValidId(data.sessionId)
+        && data.role in ['user', 'assistant']
+        && isNonEmptyString(data.content, 30000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLogPayload(data, activityId) {
+      return data.keys().hasAll(['activityId', 'userId', 'userName', 'activityType', 'description', 'timestamp'])
+        && data.keys().hasOnly(['activityId', 'userId', 'userName', 'activityType', 'description', 'timestamp'])
+        && data.activityId == activityId
+        && isValidId(data.activityId)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() <= 120
+        && data.activityType in ['login', 'quiz', 'summary', 'flashcards', 'planner', 'assistant', 'profile', 'content']
+        && isNonEmptyString(data.description, 300)
+        && data.timestamp is timestamp;
+    }
+
+    function isValidAnnouncementPayload(data, announcementId) {
+      return data.keys().hasAll(['announcementId', 'title', 'message', 'category', 'published', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['announcementId', 'title', 'message', 'category', 'resourceUrl', 'published', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && data.announcementId == announcementId
+        && isValidId(data.announcementId)
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.message, 4000)
+        && data.category in ['announcement', 'resource', 'notification', 'material']
+        && isValidUrlOrEmpty(data, 'resourceUrl', 500)
+        && data.published is bool
+        && isValidId(data.authorUid)
+        && isNonEmptyString(data.authorName, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Trusted Admins Registry (Client write strictly prohibited)
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Users Collection (PII strictly restricted to owner or admin)
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && request.auth.uid == uid
+        && isValidUserPayload(incoming(), uid)
+        && incoming().accountStatus == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().role == 'user'
+          || (incoming().role == 'admin' && isAdmin())
+        );
+      allow update: if isValidId(uid)
+        && isSignedIn()
+        && isValidUserPayload(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'college', 'course', 'semester', 'bio', 'dailyGoalMinutes', 'accountStatus', 'updatedAt', 'lastLoginAt']))
+          || (isOwner(uid)
+              && existing().accountStatus == 'active'
+              && incoming().role == existing().role
+              && incoming().accountStatus == existing().accountStatus
+              && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'college', 'course', 'semester', 'bio', 'dailyGoalMinutes', 'updatedAt', 'lastLoginAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Quizzes (Owner isolated; admins can read/delete for analytics & cleanup)
+    // ------------------------------------------------------------------
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(quizId)
+        && isSignedIn()
+        && isValidQuizPayload(incoming(), quizId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(quizId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+    }
+
+    // ------------------------------------------------------------------
+    // Summaries (Owner isolated; admins can view/manage)
+    // ------------------------------------------------------------------
+    match /summaries/{summaryId} {
+      allow get: if isValidId(summaryId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(summaryId)
+        && isSignedIn()
+        && isValidSummaryPayload(incoming(), summaryId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(summaryId)
+        && isSignedIn()
+        && isValidSummaryPayload(incoming(), summaryId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && isOwner(existing().userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'generatedSummary', 'mode']);
+      allow delete: if isValidId(summaryId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+    }
+
+    // ------------------------------------------------------------------
+    // Flashcards (Owner isolated)
+    // ------------------------------------------------------------------
+    match /flashcards/{flashcardId} {
+      allow get: if isValidId(flashcardId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(flashcardId)
+        && isSignedIn()
+        && isValidFlashcardPayload(incoming(), flashcardId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(flashcardId)
+        && isSignedIn()
+        && isValidFlashcardPayload(incoming(), flashcardId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().userId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['topic', 'subject', 'cards', 'learnedCount', 'updatedAt']);
+      allow delete: if isValidId(flashcardId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+    }
+
+    // ------------------------------------------------------------------
+    // Study Tasks (Owner isolated)
+    // ------------------------------------------------------------------
+    match /studyTasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(taskId)
+        && isSignedIn()
+        && isValidStudyTaskPayload(incoming(), taskId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId)
+        && isSignedIn()
+        && isValidStudyTaskPayload(incoming(), taskId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().userId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'notes', 'dueDate', 'priority', 'durationMinutes', 'completed', 'updatedAt']);
+      allow delete: if isValidId(taskId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+    }
+
+    // ------------------------------------------------------------------
+    // AI Study Assistant Chat Messages (Strictly owner private)
+    // ------------------------------------------------------------------
+    match /chatMessages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && isOwner(existing().userId);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(messageId)
+        && isSignedIn()
+        && isValidChatMessagePayload(incoming(), messageId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isSignedIn() && isOwner(existing().userId);
+    }
+
+    // ------------------------------------------------------------------
+    // Activity Logs (Owner writes own events; owner/admin read)
+    // ------------------------------------------------------------------
+    match /activityLogs/{activityId} {
+      allow get: if isValidId(activityId) && isSignedIn() && (isOwner(existing().userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(activityId)
+        && isSignedIn()
+        && isValidActivityLogPayload(incoming(), activityId)
+        && incoming().userId == request.auth.uid
+        && incoming().timestamp == request.time;
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Announcements & Educational Resources (Admin writes; published readable by signed-in users)
+    // ------------------------------------------------------------------
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn() && (existing().published == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+      allow create: if isValidId(announcementId)
+        && isAdmin()
+        && isValidAnnouncementPayload(incoming(), announcementId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(announcementId)
+        && isAdmin()
+        && isValidAnnouncementPayload(incoming(), announcementId)
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'category', 'resourceUrl', 'published', 'authorName', 'updatedAt']);
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+  }
+}
